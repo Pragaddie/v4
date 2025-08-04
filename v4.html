@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Grocery Checklist (Multi-user)</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      padding: 20px;
+      text-align: center;
+      background-color: #f9f9f9;
+    }
+    table {
+      width: 100%;
+      max-width: 500px;
+      margin: auto;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 10px;
+      border-bottom: 1px solid #ddd;
+      text-align: left;
+    }
+    th { background: #f4f4f4; }
+    .center { text-align: center; }
+    .toggle {
+      width: 40px;
+      height: 20px;
+      border-radius: 20px;
+      background-color: #ccc;
+      position: relative;
+      cursor: pointer;
+      display: inline-block;
+      transition: background-color 0.3s ease;
+    }
+    .toggle::before {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      left: 1px;
+      top: 1px;
+      background-color: white;
+      border-radius: 50%;
+      transition: transform 0.3s ease;
+    }
+    .toggle.on { background-color: #333; }
+    .toggle.on::before { transform: translateX(20px); }
+    button {
+      padding: 10px 15px;
+      margin: 10px;
+      font-size: 16px;
+      border: none;
+      background-color: #4CAF50;
+      color: white;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    input[type="text"], input[type="email"], input[type="password"] {
+      padding: 10px;
+      margin: 5px;
+      width: 250px;
+      font-size: 16px;
+      border: 1px solid #ccc;
+      border-radius: 5px;
+    }
+  </style>
+</head>
+<body>
+  <h1 id="welcomeText">Welcome!</h1>
+
+  <div id="auth">
+    <h2>Login</h2>
+    <input id="email" type="email" placeholder="Email">
+    <input id="password" type="password" placeholder="Password">
+    <button onclick="login()">Login</button>
+    <p>Don't have an account? <button onclick="register()">Register</button></p>
+  </div>
+
+  <div id="groupSetup" style="display:none;">
+    <h2>Create or Join Group</h2>
+    <input id="groupName" type="text" placeholder="Group name">
+    <button onclick="createGroup()">Create</button>
+    <button onclick="joinGroup()">Join</button>
+  </div>
+
+  <div id="app" style="display:none;">
+    <h2 id="groupTitle"></h2>
+    <input type="text" id="itemInput" placeholder="Type items separated by commas" size="40"/>
+    <button onclick="addItems()">Add</button>
+    <h3>Shopping List</h3>
+    <table>
+      <thead><tr><th></th><th>Item</th><th>Status</th><th>Time</th></tr></thead>
+      <tbody id="list"></tbody>
+    </table>
+    <button onclick="clearAll()">Clear All</button>
+  </div>
+
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+
+  <script>
+    const firebaseConfig = { /* your firebase config */ };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const auth = firebase.auth();
+
+    let currentUser = null;
+    let currentGroup = null;
+
+    auth.onAuthStateChanged(user => {
+      if (user) {
+        currentUser = user;
+        document.getElementById("auth").style.display = "none";
+        document.getElementById("groupSetup").style.display = "block";
+        document.getElementById("welcomeText").innerText = `Welcome, ${user.email}`;
+      }
+    });
+
+    function login() {
+      const email = document.getElementById("email").value;
+      const pass = document.getElementById("password").value;
+      auth.signInWithEmailAndPassword(email, pass).catch(alert);
+    }
+
+    function register() {
+      const email = document.getElementById("email").value;
+      const pass = document.getElementById("password").value;
+      auth.createUserWithEmailAndPassword(email, pass).catch(alert);
+    }
+
+    function createGroup() {
+      const name = document.getElementById("groupName").value;
+      const gid = Date.now().toString();
+      currentGroup = gid;
+      db.ref('groups/' + gid).set({
+        name: name,
+        createdBy: currentUser.uid,
+        members: { [currentUser.uid]: true }
+      });
+      startApp(gid, name);
+    }
+
+    function joinGroup() {
+      const name = document.getElementById("groupName").value;
+      db.ref('groups').once('value', snap => {
+        const data = snap.val() || {};
+        for (let [id, g] of Object.entries(data)) {
+          if (g.name === name) {
+            currentGroup = id;
+            db.ref('groups/' + id + '/members/' + currentUser.uid).set(true);
+            return startApp(id, name);
+          }
+        }
+        alert("Group not found.");
+      });
+    }
+
+    function startApp(gid, name) {
+      document.getElementById("groupSetup").style.display = "none";
+      document.getElementById("app").style.display = "block";
+      document.getElementById("groupTitle").innerText = name;
+      db.ref(`groups/${gid}/items`).on('value', snap => {
+        updateTable(snap.val() || {});
+      });
+    }
+
+    function addItems() {
+      const raw = document.getElementById('itemInput').value;
+      const items = raw.split(',').map(s => s.trim()).filter(s => s);
+      const ref = db.ref(`groups/${currentGroup}/items`);
+      items.forEach(item => {
+        const id = Date.now().toString() + '-' + Math.random().toString(36).substr(2, 5);
+        ref.child(id).set({
+          text: item,
+          picked: false,
+          who: '',
+          ts: 0
+        });
+      });
+      document.getElementById('itemInput').value = '';
+    }
+
+    function toggleItem(id, item) {
+      db.ref(`groups/${currentGroup}/items/${id}`).update({
+        picked: !item.picked,
+        who: !item.picked ? currentUser.email : '',
+        ts: !item.picked ? Date.now() : 0
+      });
+    }
+
+    function clearAll() {
+      db.ref(`groups/${currentGroup}/items`).remove();
+    }
+
+    function updateTable(items) {
+      const tbody = document.getElementById('list');
+      tbody.innerHTML = '';
+      Object.entries(items).forEach(([id, itm]) => {
+        const tr = document.createElement('tr');
+        const toggle = document.createElement('div');
+        toggle.className = 'toggle' + (itm.picked ? ' on' : '');
+        toggle.onclick = () => toggleItem(id, itm);
+        tr.innerHTML = `<td class="center"></td><td>${itm.text}</td>`;
+        tr.children[0].appendChild(toggle);
+        const status = itm.picked ? `Picked by ${itm.who}` : '—';
+        const time = itm.ts ? new Date(itm.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+        tr.insertCell(2).textContent = status;
+        tr.insertCell(3).textContent = time;
+        tbody.appendChild(tr);
+      });
+    }
+  </script>
+</body>
+</html>
